@@ -4,7 +4,7 @@ Ma'at is a distributed online judge for people practicing competitive programmin
 
 The hard part of a judge is running code written by strangers without trusting it. Every compile and every test here runs in its own throwaway Docker container with no network, a read-only filesystem and strict limits on CPU, memory, processes and file size.
 
-**Status:** work in progress, not live yet. It will be served at `maat.project-graphite.com`.
+**Live at [maat.project-graphite.com](https://maat.project-graphite.com).**
 
 ![A problem in Ma'at, with the statement beside the editor](docs/screenshot.png)
 
@@ -137,7 +137,6 @@ sequenceDiagram
 | [load-tests](load-tests) | k6 scripts and the recorded benchmarks |
 | [infra](infra) | MinIO setup, and backup and restore scripts for the Compose stack |
 | [compose.yaml](compose.yaml) | The whole stack, for running locally |
-| [deploy](deploy) | The draft of `platform/deploy/maat/`, and how to ship it |
 | [.env.example](.env.example) | The only settings file, for every service. Copy it to `.env` |
 
 ## Running it locally
@@ -194,46 +193,41 @@ Each folder has its own README with the details.
 
 ## Deploying
 
-Ma'at is deployed on the shared Project Graphite VPS through [platform](https://github.com/Project-Graphite/platform), like the organisation's other projects. The platform's Traefik provides HTTPS and the platform creates the DNS record. Its production Compose file and values belong in `platform/deploy/maat/`: a draft of them, with the exact steps, is in [deploy](deploy). The `compose.yaml` here is for running locally.
+Ma'at runs on the shared Project Graphite VPS and is deployed by [platform](https://github.com/Project-Graphite/platform), like the organisation's other projects. Its production Compose file, values and scripts are in [platform/deploy/maat](https://github.com/Project-Graphite/platform/tree/main/deploy/maat). The platform's Traefik provides HTTPS, and the platform owns the DNS record. The `compose.yaml` here is only for running locally.
 
-### Before the first deploy
+### How it runs
 
-**Ma'at cannot be deployed until all of these are done.**
+| Service | Role |
+| :--- | :--- |
+| `frontend` | nginx: the site, and the proxy to the API and sockets. The only service Traefik reaches |
+| `backend` | The API and Socket.IO |
+| `worker` | The judge. Talks only to its own rootless Docker, never to the host's |
+| `mongo`, `redis`, `minio` | Data, the queue and standings, and profile pictures |
+| `mongo-backup`, `redis-backup` | Verified dumps every hour, for the platform's nightly backup |
+| `minio-init` | Creates the bucket and the API's restricted account at each deploy |
 
-Needed from an organisation owner:
+The judge's Docker runs rootless under its own user, `maat-judge` (uid 1500), with its socket in `/srv/maat-judge/run` and job folders in `/srv/maat-judge/jobs`. Those two folders are the only host paths Ma'at may mount: the deploy agent allows them for Ma'at's worker alone. When the worker starts, it refuses a daemon that is not rootless or cannot enforce memory, swap, CPU, CPU set and process limits, then builds `maat-cpp` and `maat-python` there.
 
-- [ ] An agreed exception to the handbook's [rule on untrusted workloads](https://github.com/Project-Graphite/docs/blob/main/recommendations.md)
-- [ ] A rootless Docker daemon for the judge, under its own user with CPU and memory limits, so that the worker never gets the host's main Docker socket
-- [ ] An exception in the platform's deploy agent for that daemon's socket and the jobs folder, on Ma'at's worker only. The agent refuses host paths otherwise. Install it by copying `agent.py` and restarting `graphite-agent`: running `bootstrap.sh` again would overwrite `/etc/graphite/agent.env`
-- [x] The GHCR packages `maat/backend`, `maat/worker` and `maat/frontend` made public
-- [ ] The secrets below entered in the console, and "operate" access to Ma'at for whoever seeds it
+### Updates and rollbacks
 
-Needed from the project:
+A push to `main` whose checks pass publishes all three images as `sha-<short>`, writes that tag into `deploy/maat/values` in `platform`, and the platform deploys it. Nothing else is needed. When pushes come quickly, GitHub skips the waiting runs in between, so not every commit gets images.
 
-- [x] `deploy/maat/` drafted in [deploy](deploy)
-- [ ] That folder in a pull request to `platform`, with a real image tag
-- [x] Verified MongoDB and Redis dumps in volumes labelled for backup, since copying the files of a running database is not safe
-- [x] The two sandbox images built on the judge's daemon by the worker when it starts
-- [x] HSTS and compression in nginx, which the platform's Traefik does not add
-- [ ] A test of every verdict on the rootless daemon, memory limits and CPU pinning included
-- [x] `deploy` in [.graphite.yml](.graphite.yml) set to `kind: compose` and `host: maat.project-graphite.com`
+To roll back, set `IMAGE_TAG` in `platform/deploy/maat/values` to an older tag, by pull request. Use `sha-a665a99` or newer: older worker images cannot start this judge. A rollback does not undo database changes. `ENABLED=false` there takes Ma'at down and keeps its data.
 
 ### Secrets
 
-Entered in the console under `/maat/`, never committed:
+Entered in the console under `/maat/`, never committed. After changing one, press Redeploy on Ma'at's console page.
 
 | Name | Value |
 | :--- | :--- |
-| `MONGO_PASSWORD`, `REDIS_PASSWORD` | Random hex, from `openssl rand -hex 32`. They go inside URLs |
-| `JWT_SECRET` | Random hex |
+| `MONGO_PASSWORD`, `REDIS_PASSWORD` | Random hex, from `openssl rand -hex 32`. They go inside URLs. `MONGO_PASSWORD` cannot simply be changed later: MongoDB keeps the first one |
+| `JWT_SECRET` | Random hex. Changing it logs everyone out |
 | `MINIO_ROOT_PASSWORD`, `S3_SECRET_KEY` | Random hex |
-| `EMAIL_HOST`, `EMAIL_USERNAME`, `EMAIL_PASSWORD`, `EMAIL_FROM` | SMTP, required for password reset emails |
-
-The platform's file has to set `NODE_ENV=production` and `FRONTEND_URL=https://maat.project-graphite.com`. With a wrong `FRONTEND_URL`, logins and submissions answer 403.
+| `EMAIL_HOST`, `EMAIL_USERNAME`, `EMAIL_PASSWORD`, `EMAIL_FROM` | SMTP for password reset emails. The port is 587, with STARTTLS: port 465 does not work |
 
 ### The first admin
 
-After the first deploy, open the backend container's terminal in the console and run:
+Already done on the live site. On a new deployment, open the `backend` container's terminal in the console, or run `sudo docker exec -it maat-backend-1 sh` over SSH. Then paste these lines **one at a time**, answering each prompt before pasting the next:
 
 ```sh
 read -rp "Admin email: " SEED_ADMIN_EMAIL
@@ -243,23 +237,42 @@ node scripts/seed.js
 unset SEED_ADMIN_EMAIL SEED_ADMIN_PASSWORD
 ```
 
-The site is public by then, so the seed never promotes an existing account. If someone registered that email first, it stops without changing anything: use another email. Run it once, because running it again resets the example problems.
+The password is not shown while you type it. Pasting all five lines at once would make the first prompt read the second line as the email.
 
-### Updates and rollbacks
+The site is already public at that point, so the seed never promotes an existing account: use an email nobody has signed up with. If someone has, it stops without changing anything. Run it only once, because running it again resets the example problems.
 
-Once `platform/deploy/maat/` exists, a push to `main` whose checks and images pass records its `sha-` tag there, and the platform deploys it. Every successful run of the Main workflow builds all three images, so one tag always covers the whole stack.
+### After a deploy
 
-To roll back, set `IMAGE_TAG` in `platform/deploy/maat/values` to an older tag whose run built its images. When pushes come quickly GitHub skips the waiting runs in between, so not every commit has images. A rollback does not undo database changes.
+1. `https://maat.project-graphite.com/health` says `"status":"ok"` and `"workers":1`
+2. One submission for each verdict, Memory Limit Exceeded included, judges correctly
+3. A password reset email arrives
+4. Over mobile data, the backend's log line for `/api/v1/problems?ipcheck=1` starts with the phone's public address, not a `172.x` address
+
+### Backups
+
+The platform archives Ma'at at 03:00 UTC and keeps 14 days, verified. It copies the `mongo-dump`, `redis-dump` and `minio-data` volumes. The two dump containers fill the first two with a verified `mongodump` and Redis snapshot at half past every hour, keeping the last three. The live database volumes are not archived, because copying the files of a running database is not safe. Either dump container turns unhealthy after 90 minutes without a good dump, which raises a console alert.
+
+### Restore
+
+The console's restore brings back the dumps and the pictures but does not load the databases. Finish by hand within two hours, before the hourly dumps rotate the restored files out:
+
+1. Restore the archive on the console's Backups page
+2. Stop `backend` and `worker`
+3. In the `mongo-backup` container's terminal, run `bash /mongo-backup.sh list`, then `bash /mongo-backup.sh restore <dump>` with the newest dump older than the archive
+4. In the `redis-backup` container's terminal, do the same with `sh /redis-backup.sh list` and `sh /redis-backup.sh restore <dump>`
+5. Start `backend` and `worker`. The site can answer 502 for a few seconds while nginx finds their new addresses
 
 ### When something is wrong
 
 | Symptom | Look at |
 | :--- | :--- |
-| The deploy says "may not use" | The agent refused a host path or setting. Its exception is missing or not installed |
+| The deploy says "may not use" | The deploy agent refused a host path. Only the judge's two folders are allowed, for the worker |
 | The deploy says "waiting on secrets" | The console's Secrets page names the missing ones |
-| Images fail to pull | The commit's image jobs failed, or the GHCR packages are still private |
-| The worker keeps restarting | Its logs in the console. `Could not start` means a sandbox image is missing or `SANDBOX_CPUSET` names a core that does not exist. `permission denied` means it cannot reach the judge's socket |
+| Images fail to pull | The commit's image jobs failed |
+| The worker keeps restarting | Its logs. `The judge will not start` names what the judge's Docker is missing. `Could not start` means a sandbox image is missing or `SANDBOX_CPUSET` names a core that does not exist |
 | Submissions end as Judge Error | The worker's logs |
+| Logins and submissions answer 403 | `FRONTEND_URL` in the platform's file does not match the address in the browser |
+| Every visitor seems to share one rate limit | Someone set `PROXIED=true` or added an AAAA record. Ma'at must be DNS only, IPv4 |
 | Anything else | The organisation's [troubleshooting guide](https://github.com/Project-Graphite/docs/blob/main/troubleshooting.md) |
 
 ## Tests
@@ -286,7 +299,7 @@ Running other people's code is the main risk, so the design assumes every submis
 - Sandboxes run with no network, a read-only root filesystem, all Linux capabilities dropped, no privilege escalation, and limits on memory, CPU, process count, file size and captured output. Docker keeps no log of what they print
 - Commands are started with argument arrays rather than shell strings, so nothing in a submission can inject a command
 - The backend, worker and frontend run without root, and each container gets only the settings it uses
-- Access to a Docker socket is as powerful as the user running that daemon, root by default, and containers share the host's kernel. This is why the shared VPS needs a separate rootless daemon for the judge
+- Access to a Docker socket is as powerful as the user running that daemon, root by default, and containers share the host's kernel. So on the shared VPS the judge has its own rootless daemon, under a user with no other rights, and the worker refuses to start on any other kind
 - The seed never turns an existing account into the super admin, so registering the admin's email first gains nothing
 - Hidden test data is shown only to admins and to the author of a submission, for the tests that submission ran, and never to the author while a contest with the problem is still to come or running
 - Users read only their own submissions, apart from solutions their authors chose to share. Sockets join only the rooms of submissions their user may read

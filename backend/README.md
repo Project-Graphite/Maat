@@ -111,7 +111,7 @@ Submitting returns `202 Accepted` with the submission id straight away. The verd
 
 **Request hardening.** Helmet sets security headers. JSON bodies are capped at 10 KB, except submissions (100 KB), problem editing (200 KB) and test cases (10 MB, parsed only after the admin check). Mongo operators are stripped from input and text is filtered for XSS, except passwords, code, statements and test data, which must stay exact.
 
-**Client addresses.** Express skips loopback and private addresses in `X-Forwarded-For`, so rate limits see the visitor behind nginx alone or behind the platform's Traefik and nginx, and a forged header is ignored.
+**Client addresses.** Express skips loopback and private addresses in `X-Forwarded-For`, so rate limits see the visitor behind nginx alone or behind the platform's Traefik and nginx. Traefik replaces any `X-Forwarded-For` a visitor sends, so a forged address is ignored in production. Locally, and for other containers on the same Docker network, the header can be forged, which only matters for rate limits.
 
 **Logs.** Password reset tokens are redacted from the logged URL and referrer.
 
@@ -135,7 +135,7 @@ Submitting returns `202 Accepted` with the submission id straight away. The verd
 SEED_ADMIN_EMAIL=you@example.com SEED_ADMIN_PASSWORD=a-long-password npm run seed
 ```
 
-Adds nine problems with their tests and topics: three public ones, from easy to a time-limit trap, and six hidden ones (two easy, two medium, two hard) in an unscheduled practice contest. It also makes the super admin as a new account. It never promotes an existing one, because sign-up does not prove who owns an email: if the email is taken by anyone but the super admin, it stops and changes nothing, and you choose another email. An existing super admin keeps their password. Running it again updates the problems instead of making copies, but it also replaces their test cases and resets their visibility: the three are published again and the six hidden again. Run it on a fresh database, not on one people are using.
+Adds nine problems with their tests and topics: three public ones, from easy to a time-limit trap, and six hidden ones (two easy, two medium, two hard) in an unscheduled practice contest. It also makes the super admin as a new account. It never promotes an existing one, because sign-up does not prove who owns an email: if the email is taken by anyone but the super admin, it stops and changes nothing, and you choose another email. An existing super admin keeps their password. Running it again updates the problems instead of making copies, but it also replaces their test cases and resets their visibility: the three are published again and the six hidden again. Run it on a fresh database, not on one people are using. To run it on the live site, see [The first admin](../README.md#the-first-admin).
 
 ## Tests
 
