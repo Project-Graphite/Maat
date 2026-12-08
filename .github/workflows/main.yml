@@ -41,12 +41,6 @@ jobs:
       tag: ${{ needs.build.outputs.tag }}
     secrets: inherit
 
-  changelog:
-    name: Changelog
-    needs: [build, deploy]
-    uses: project-graphite/actions/.github/workflows/reusable-changelog.yml@main
-    secrets: inherit
-
   secrets:
     name: Secrets
     uses: project-graphite/actions/.github/workflows/reusable-gitleaks.yml@main
